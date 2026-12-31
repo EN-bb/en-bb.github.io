@@ -34,6 +34,9 @@ form.search { flex: 1; display: flex; align-items: center; height: 52px; padding
 form.search input { flex: 1; height: 48px; border: 0; background: none; font-size: 18px; outline: 0; }
 form.search:focus-within { outline: 3px solid var(--accent); outline-offset: 2px; }
 form.search button { height: 42px; padding: 0 18px; border-radius: 21px; background: var(--main); color: #fff; }
+form.search #mic { flex: none; width: 44px; height: 44px; margin-right: 4px; padding: 0; display: grid; place-items: center; border-radius: 50%; background: none; color: var(--main); }
+#mic svg { width: 24px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
+form.search #mic[aria-pressed=true] { background: var(--accent-fill); color: #fff; }
 nav { display: flex; gap: 8px; padding: 0 24px 14px; overflow-x: auto; scrollbar-width: none; }
 nav button { flex: none; height: 44px; padding: 0 16px; border-radius: 22px; background: var(--chip); }
 nav button[aria-pressed=true] { background: var(--accent-fill); color: #fff; }
@@ -136,6 +139,7 @@ aside { display: flex; flex-direction: column; min-height: 0; background: var(--
       <h1 id="hello">想唱什麼</h1>
       <form class="search" id="search" role="search">
         <input id="q" type="search" enterkeyhint="search" autocomplete="off" aria-label="搜尋歌名、歌手，或貼上 YouTube 連結" placeholder="輸入歌名或歌手">
+        <button type="button" id="mic" data-do="mic" aria-pressed="false" aria-label="用說的搜尋"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3"/></svg></button>
         <button>搜尋</button>
       </form>
     </header>
@@ -448,6 +452,48 @@ function draw() {
   drawList(); drawQueue(); drawNow();
 }
 
+/* ---------- 用說的搜尋 ---------- */
+const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+const LANG = { 粵語: 'zh-HK', 日語: 'ja-JP', 英語: 'en-US' };
+const HINT = $('#q').placeholder;
+let rec = null;
+function typeInstead(why) {
+  say(why + '，改用鍵盤上的麥克風說也可以', null, 9000);
+  $('#q').focus();
+}
+function listen() {
+  if (rec) { rec.stop(); return; }
+  if (!Speech) return typeInstead('這裡不能直接收音');
+  const me = rec = new Speech(), wasPlaying = S.playing, before = $('#q').value;
+  let heard = '', failed = '', quiet;
+  /* iPad 有時不會自己停，所以安靜一下就主動收尾 */
+  const wait = (ms) => { clearTimeout(quiet); quiet = setTimeout(() => { try { me.stop(); } catch { /* 已經停了 */ } setTimeout(finish, 1200); }, ms); };
+  const finish = () => {
+    if (rec !== me) return;
+    rec = null; clearTimeout(quiet);
+    $('#mic').setAttribute('aria-pressed', 'false'); $('#mic').setAttribute('aria-label', '用說的搜尋');
+    $('#q').placeholder = HINT;
+    if (wasPlaying && ready && S.now) yt.playVideo();
+    heard = heard.replace(/[。．.，,！!？?、]+$/u, '').trim();
+    if (heard) { $('#q').value = heard; $('#search').requestSubmit(); return; }
+    $('#q').value = before;
+    if (failed === 'not-allowed') typeInstead('麥克風沒有開放');
+    else if (failed === 'service-not-allowed') typeInstead(navigator.standalone ? '從主畫面打開時不能直接收音' : '要先在 iPad 設定裡打開 Siri 或聽寫');
+    else if (failed === 'network') typeInstead('語音辨識連不上網路');
+    else if (failed === 'audio-capture') typeInstead('麥克風正在被別的 App 使用');
+    else if (failed && failed !== 'no-speech' && failed !== 'aborted') typeInstead('這次收音失敗');
+    else say('沒有聽到，再按一次麥克風說歌名');
+  };
+  me.lang = LANG[S.tab] || 'zh-TW'; me.interimResults = true; me.continuous = false; me.maxAlternatives = 1;
+  me.onresult = (e) => { heard = [...e.results].map((x) => x[0].transcript).join(''); $('#q').value = heard; wait(1500); };
+  me.onerror = (e) => { failed = e.error || 'unknown'; setTimeout(finish, 300); };
+  me.onend = finish;
+  if (wasPlaying && ready) yt.pauseVideo();
+  $('#mic').setAttribute('aria-pressed', 'true'); $('#mic').setAttribute('aria-label', '停止收音');
+  $('#q').value = ''; $('#q').placeholder = '正在聽，請說歌名或歌手';
+  try { me.start(); wait(8000); } catch { failed = 'start'; finish(); }
+}
+
 /* ---------- 按鈕 ---------- */
 const DO = {
   toast() { const u = S.undo; say(''); if (u) { S.queue = u; save(); drawQueue(); drawNow(); } },
@@ -458,6 +504,7 @@ const DO = {
   browse() { S.stage = false; drawNow(); },
   tv() { S.stage = true; say('從 iPad 右上角往下滑，點「螢幕鏡像輸出」，選你的電視', null, 15000); },
   clear() { if (!S.queue.length) return; const old = S.queue; S.queue = []; save(); drawQueue(); say('已點清單清空了', old); },
+  mic() { listen(); },
   setup() { S.setup = !S.setup; $('#list').innerHTML = ''; draw(); }
 };
 document.addEventListener('click', (e) => {
